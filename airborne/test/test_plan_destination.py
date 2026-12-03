@@ -159,6 +159,7 @@ def test_slow_plan_reports_progress_until_abort(plan_bridge, monkeypatch):
     clock = Mock()
     monkeypatch.setattr("airborne_telemetry.command_bridge.time", clock)
     clock.monotonic.return_value = 100.0
+    node.state_received_at = 100.0
     start(node)
 
     for now in (100.0, 100.25, 100.5, 101.0, 101.5, 101.55):
