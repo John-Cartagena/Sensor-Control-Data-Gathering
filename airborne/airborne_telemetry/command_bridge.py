@@ -303,7 +303,7 @@ class CommandBridge(Node):
             "command_id": command_id, "source_system": source_system,
             "source_component": source_component, "future": Future(),
             "stage": "PLAN_COUNT", "deadline": time.monotonic() + self.command_timeout_s,
-            "last_waypoint": None, "retries": 0,
+            "last_waypoint": None, "retries": 0, "next_progress_ack_at": 0.0,
         }
         try:
             self.send_plan_request()
@@ -737,8 +737,9 @@ class CommandBridge(Node):
         pending = self.pending_command
         future = pending["future"]
 
+        now = time.monotonic()
         # Handle command timeout
-        if time.monotonic() >= pending["deadline"]:
+        if now >= pending["deadline"]:
 
             if pending["stage"] in ("PLAN_COUNT", "PLAN_ITEMS"):
                 if pending["retries"] < 5:
@@ -768,6 +769,16 @@ class CommandBridge(Node):
             self.finish_command(mavutil.mavlink.MAV_RESULT_FAILED)
             return
 
+        # Keep QGroundControl waiting for the final Start result during plan readback and preflight.
+        next_ack = pending.get("next_progress_ack_at")
+        if next_ack is not None and now >= next_ack:
+            pending["next_progress_ack_at"] = now + 0.5
+            try:
+                self.send_ack(pending["command_id"], mavutil.mavlink.MAV_RESULT_IN_PROGRESS,
+                              pending["source_system"], pending["source_component"])
+            except OSError as error:
+                self.get_logger().warning(f"Start progress ACK could not be sent: {error}")
+
         if pending["stage"] in ("PLAN_COUNT", "PLAN_ITEMS"):
             return
 
@@ -782,6 +793,8 @@ class CommandBridge(Node):
                 self.pending_command = None
                 self.request_start_authorization(
                     CMD_START, pending["source_system"], pending["source_component"])
+                if self.pending_command is not None:
+                    self.pending_command["next_progress_ack_at"] = pending["next_progress_ack_at"]
             except Exception as error:
                 self.reject_plan(f"Destination request failed: {error}")
             return
@@ -1021,7 +1034,7 @@ class CommandBridge(Node):
         self.connection.mav.command_ack_send(
             command_id,
             result,
-            0,
+            255 if result == mavutil.mavlink.MAV_RESULT_IN_PROGRESS else 0,
             0,
             source_system,
             source_component

@@ -2,7 +2,7 @@
 
 import io
 import time
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from pymavlink import mavutil
@@ -152,6 +152,33 @@ def test_abort_cancels_download_and_late_items_cannot_start(plan_bridge):
         1, 1, mav.MAV_MISSION_OPERATION_CANCELLED, 0)
     plan_bridge.destination_client.call_async.assert_not_called()
     plan_bridge.request_start_authorization.assert_not_called()
+
+
+def test_slow_plan_reports_progress_until_abort(plan_bridge, monkeypatch):
+    node = plan_bridge
+    clock = Mock()
+    monkeypatch.setattr("airborne_telemetry.command_bridge.time", clock)
+    clock.monotonic.return_value = 100.0
+    start(node)
+
+    for now in (100.0, 100.25, 100.5, 101.0, 101.5, 101.55):
+        clock.monotonic.return_value = now
+        CommandBridge.process_pending_command(node)
+
+    progress = call(CMD_START, mav.MAV_RESULT_IN_PROGRESS, 254, 190)
+    assert node.send_ack.call_args_list == [progress] * 4
+    assert node.connection.mav.mission_request_list_send.call_count == 2
+    node.request_start_authorization.assert_not_called()
+
+    CommandBridge.request_mission_action(node, CMD_ABORT, 254, 190)
+    count(node, 1)
+    waypoint(node, 0)
+    assert node.send_ack.call_args_list == [
+        *([progress] * 4), call(CMD_START, mav.MAV_RESULT_FAILED, 254, 190)
+    ]
+    assert node.pending_command["command_id"] == CMD_ABORT
+    node.destination_client.call_async.assert_not_called()
+    node.request_start_authorization.assert_not_called()
 
 
 def test_failed_download_cancellation_does_not_block_abort(plan_bridge):
